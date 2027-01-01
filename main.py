@@ -1,5 +1,8 @@
+import textwrap
 from datetime import datetime
 
+from ai import ai_available, test_connection
+from messages import TONES, gather_facts, get_message, preview_message
 from planner import (
     DEFAULT_SETTINGS,
     IST,
@@ -227,17 +230,63 @@ def limit_daily_hours(settings):
         print(f"Study hours per day lowered to {awake:g}, the most that fits after sleep and breaks.")
 
 
+def choose_tone(settings):
+    """Let the user pick the tone of Noesis messages and show a preview."""
+    keys = list(TONES)
+    print()
+    print("Choose a tone for Noesis messages:")
+    for number, key in enumerate(keys, start=1):
+        print(f"{number}. {TONES[key]}")
+    choice = ask_int(f"Your choice (1-{len(keys)}): ", 1, len(keys))
+    settings["tone"] = keys[choice - 1]
+    print()
+    print("Preview (made-up numbers):")
+    print(textwrap.fill(preview_message(settings["tone"]), width=80))
+
+
+def toggle_ai(settings):
+    """Turn AI rewriting on or off. It needs an API key in the .env file."""
+    if settings["use_ai"]:
+        settings["use_ai"] = False
+        print("AI rewriting is now off.")
+    elif not ai_available():
+        print("No API key found, so AI rewriting stays off.")
+        print("Create a file named .env in the Noesis folder containing this line:")
+        print("GEMINI_API_KEY=your-key-here")
+        print("Get a key at aistudio.google.com, save the file, and restart the program.")
+    else:
+        settings["use_ai"] = True
+        print("AI rewriting is now on. Numbers and the plan still come from the code.")
+
+
+def run_ai_test():
+    """Send one small request to the AI and report what happened."""
+    print("Testing the AI connection...")
+    worked, message = test_connection()
+    print(("OK: " if worked else "Problem: ") + message)
+
+
 def change_settings(settings):
-    """Let the user change study hours, sleep, breaks and the exam buffer."""
+    """Let the user change study hours, sleep, breaks, buffer, tone and AI rewriting."""
     while True:
+        if settings["use_ai"]:
+            ai_text = "on"
+        elif ai_available():
+            ai_text = "off"
+        else:
+            ai_text = "off (no API key found)"
+
         print()
         print("Settings")
         print(f"1. Study hours per day: {settings['hours_per_day']:g}")
         print(f"2. Sleep hours per day: {settings['sleep_hours']:g}")
         print(f"3. Meals and breaks per day (hours): {settings['break_hours']:g}")
         print(f"4. Buffer before each exam (hours): {settings['buffer_hours']:g}")
-        print("5. Back to the main menu")
-        choice = ask_int("Choose (1-5): ", 1, 5)
+        print(f"5. Message tone: {settings['tone']}")
+        print(f"6. AI rewriting of messages: {ai_text}")
+        print("7. Test the AI connection")
+        print("8. Back to the main menu")
+        choice = ask_int("Choose (1-8): ", 1, 8)
 
         if choice == 1:
             most = awake_hours_per_day(settings)
@@ -252,9 +301,16 @@ def change_settings(settings):
             limit_daily_hours(settings)
         elif choice == 4:
             settings["buffer_hours"] = ask_float("Buffer before each exam in hours (0-24): ", 0, 24)
+        elif choice == 5:
+            choose_tone(settings)
+        elif choice == 6:
+            toggle_ai(settings)
+        elif choice == 7:
+            run_ai_test()
         else:
             return
-        print("Settings updated.")
+        if choice in (1, 2, 3, 4):
+            print("Settings updated.")
 
 
 # ---------------------------------------------------------------
@@ -307,17 +363,29 @@ def print_plan(schedule, hours_per_day):
     print(format_plan(plan))
 
 
-def show_plan(subjects, settings):
-    """Show countdowns, warnings, feasibility, triage (if needed) and today's plan."""
-    if not subjects:
-        print("Add a subject first.")
-        return
+def print_message(subjects, settings, schedule):
+    """Print Noesis's message in the chosen tone."""
+    facts = gather_facts(subjects, schedule)
+    result = get_message(facts, settings["tone"], settings["use_ai"])
+    print()
+    print("Noesis says:")
+    print(textwrap.fill(result["text"], width=80))
+    if result["note"]:
+        print(f"({result['note']})")
 
+
+def show_plan(subjects, settings):
+    """Show the message, countdowns, warnings, feasibility, triage (if needed) and today's plan."""
     schedule = build_schedule(subjects, settings)
     now = schedule["now"]
 
     print()
     print(f"Now (India): {format_dt(now)}")
+    print_message(subjects, settings, schedule)
+    if not subjects:
+        return
+
+    print()
     print("Countdown:")
     for subject in subjects:
         print(f"  {subject['name'].upper()}: {format_countdown(subject['exam_datetime'], now)}")

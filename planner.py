@@ -10,6 +10,8 @@ DEFAULT_SETTINGS = {
     "sleep_hours": 7.0,     # sleep per day
     "break_hours": 3.0,     # meals, breaks, travel, etc. per day
     "buffer_hours": 2.0,    # hours kept free right before each exam
+    "tone": "professional", # how Noesis words its messages (see messages.py)
+    "use_ai": False,        # True = let the AI reword messages (needs an API key)
 }
 
 ON_TRACK_AT = 1.0           # score at or above this: everything fits
