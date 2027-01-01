@@ -1,6 +1,27 @@
 from datetime import datetime
 
-from planner import IST, daily_plan, days_left, format_plan, hours_left
+from planner import (
+    DEFAULT_SETTINGS,
+    IST,
+    awake_hours_per_day,
+    build_schedule,
+    done_hours,
+    edge_case_notes,
+    format_countdown,
+    format_plan,
+    get_now,
+    hours_left,
+    needed_hours,
+    record_session,
+    remaining_hours,
+)
+
+STATUS_MESSAGES = {
+    "on_track": "On track: the estimated work fits in the time you have.",
+    "tight": "Tight: it fits only if you follow the plan every single day.",
+    "triage": "Not enough time for everything: triage mode is on.",
+    "nothing_to_do": "Nothing left to study. Revise lightly and rest.",
+}
 
 
 # ---------------------------------------------------------------
@@ -39,7 +60,7 @@ def ask_float(prompt, minimum, maximum):
             continue
         if minimum <= value <= maximum:
             return value
-        print(f"Please enter a number between {minimum} and {maximum}.")
+        print(f"Please enter a number between {minimum:g} and {maximum:g}.")
 
 
 def ask_yes_no(prompt):
@@ -97,6 +118,8 @@ def ask_for_subject():
         "exam_datetime": exam_datetime,
         "difficulty": difficulty,
         "units": units,
+        "hours_done": 0.0,
+        "hours_missed": 0.0,
     }
 
 
@@ -104,21 +127,23 @@ def ask_for_subject():
 # Showing subjects
 # ---------------------------------------------------------------
 
-def describe_time_left(exam_datetime):
-    """Return a short text such as '5 day(s) left (122.5 hours)'."""
-    hours = hours_left(exam_datetime)
-    if hours <= 0:
-        return "exam time has passed"
-    return f"{days_left(exam_datetime)} day(s) left ({hours:.1f} hours)"
+def format_dt(value):
+    """Format a datetime like '15 Jan 2027, 09:30 AM'."""
+    return value.strftime("%d %b %Y, %I:%M %p")
 
 
-def show_subject(number, subject):
+def show_subject(number, subject, now):
     """Print one subject in a readable block."""
-    exam_text = subject["exam_datetime"].strftime("%d %b %Y, %I:%M %p")
     print(f"{number}. {subject['name'].upper()}")
-    print(f"   Exam: {exam_text}")
+    print(f"   Exam: {format_dt(subject['exam_datetime'])}")
+    print(f"   Countdown: {format_countdown(subject['exam_datetime'], now)}")
     print(f"   Difficulty: {subject['difficulty']}/5   Units: {subject['units']}")
-    print(f"   Time left: {describe_time_left(subject['exam_datetime'])}")
+    print(
+        f"   Estimated work: {needed_hours(subject):.1f}h   "
+        f"done: {done_hours(subject):.1f}h   "
+        f"missed: {subject.get('hours_missed', 0.0):.1f}h   "
+        f"left: {remaining_hours(subject):.1f}h"
+    )
 
 
 def view_subjects(subjects):
@@ -126,9 +151,11 @@ def view_subjects(subjects):
     if not subjects:
         print("No subjects yet. Choose option 1 to add one.")
         return
+    now = get_now()
     print()
+    print(f"Now (India): {format_dt(now)}")
     for number, subject in enumerate(subjects, start=1):
-        show_subject(number, subject)
+        show_subject(number, subject, now)
 
 
 def choose_subject(subjects, action):
@@ -142,7 +169,7 @@ def choose_subject(subjects, action):
 
 
 # ---------------------------------------------------------------
-# Edit, delete, plan
+# Edit and delete
 # ---------------------------------------------------------------
 
 def edit_subject(subjects):
@@ -188,18 +215,153 @@ def delete_subject(subjects):
         print("Nothing deleted.")
 
 
-def show_plan(subjects, hours_per_day):
-    """Print today's plan and the days left for each subject in it."""
+# ---------------------------------------------------------------
+# Settings
+# ---------------------------------------------------------------
+
+def limit_daily_hours(settings):
+    """Make sure study hours per day never exceed the hours you are awake and free."""
+    awake = awake_hours_per_day(settings)
+    if settings["hours_per_day"] > awake:
+        settings["hours_per_day"] = awake
+        print(f"Study hours per day lowered to {awake:g}, the most that fits after sleep and breaks.")
+
+
+def change_settings(settings):
+    """Let the user change study hours, sleep, breaks and the exam buffer."""
+    while True:
+        print()
+        print("Settings")
+        print(f"1. Study hours per day: {settings['hours_per_day']:g}")
+        print(f"2. Sleep hours per day: {settings['sleep_hours']:g}")
+        print(f"3. Meals and breaks per day (hours): {settings['break_hours']:g}")
+        print(f"4. Buffer before each exam (hours): {settings['buffer_hours']:g}")
+        print("5. Back to the main menu")
+        choice = ask_int("Choose (1-5): ", 1, 5)
+
+        if choice == 1:
+            most = awake_hours_per_day(settings)
+            settings["hours_per_day"] = ask_float(
+                f"Study hours per day (0.5-{most:g}): ", 0.5, most
+            )
+        elif choice == 2:
+            settings["sleep_hours"] = ask_float("Sleep hours per day (0-12): ", 0, 12)
+            limit_daily_hours(settings)
+        elif choice == 3:
+            settings["break_hours"] = ask_float("Meals and breaks per day (0-8): ", 0, 8)
+            limit_daily_hours(settings)
+        elif choice == 4:
+            settings["buffer_hours"] = ask_float("Buffer before each exam in hours (0-24): ", 0, 24)
+        else:
+            return
+        print("Settings updated.")
+
+
+# ---------------------------------------------------------------
+# Plan, feasibility and triage
+# ---------------------------------------------------------------
+
+def print_feasibility(schedule):
+    """Print hours needed versus hours available for every upcoming exam."""
+    print()
+    print("Feasibility (work still needed vs. study hours available before each exam)")
+    for row in schedule["rows"]:
+        score_text = "n/a" if row["score"] is None else f"{row['score']:.2f}"
+        print(
+            f"  {row['name'].upper()}: needs {row['need']:.1f}h "
+            f"(all exams up to this one: {row['cumulative_need']:.1f}h), "
+            f"available {row['available']:.1f}h, score {score_text}"
+        )
+    overall = "n/a" if schedule["score"] is None else f"{schedule['score']:.2f}"
+    print(f"Overall score: {overall}. {STATUS_MESSAGES[schedule['status']]}")
+
+
+def print_triage(result):
+    """Print how many units to cover in each subject when time is short."""
+    print()
+    print("TRIAGE MODE: cover only the most important units of each subject.")
+    for item in result["items"]:
+        print(
+            f"  {item['name'].upper()}: cover {item['kept_units']} of {item['units']} units "
+            f"(about {item['need']:.1f}h of work)"
+        )
+    if result["fits"]:
+        print(f"With these cuts the plan fits (score {result['score']:.2f}).")
+    else:
+        print("Even this minimum is very tight. Protect your sleep and go for the highest-yield topics.")
+    print("Which units to keep will come from past-paper frequency once topic analysis is added.")
+
+
+def print_plan(schedule, hours_per_day):
+    """Print today's study plan."""
+    plan = schedule["plan"]
+    print()
+    if not plan:
+        print("Nothing to study today.")
+        return
+    print("Today's plan:")
+    for entry in plan:
+        print(f"  {entry['name'].upper()}: {entry['hours']:g}h ({entry['days_left']} day(s) to the exam)")
+    total = sum(entry["hours"] for entry in plan)
+    print(f"Total: {total:g}h of your {hours_per_day:g}h")
+    print(format_plan(plan))
+
+
+def show_plan(subjects, settings):
+    """Show countdowns, warnings, feasibility, triage (if needed) and today's plan."""
     if not subjects:
         print("Add a subject first.")
         return
 
-    plan = daily_plan(subjects, hours_per_day)
+    schedule = build_schedule(subjects, settings)
+    now = schedule["now"]
+
     print()
-    print(format_plan(plan))
-    print(f"(Based on {hours_per_day:g} study hours per day)")
-    for item in plan:
-        print(f"  {item['name']}: {item['days_left']} day(s) to the exam")
+    print(f"Now (India): {format_dt(now)}")
+    print("Countdown:")
+    for subject in subjects:
+        print(f"  {subject['name'].upper()}: {format_countdown(subject['exam_datetime'], now)}")
+
+    for note in edge_case_notes(subjects, now):
+        print(f"Note: {note}")
+
+    if not schedule["rows"]:
+        print("No upcoming exams left. Add a subject or change an exam date.")
+        return
+
+    print_feasibility(schedule)
+    if schedule["triage"] is not None:
+        print_triage(schedule["triage"])
+    print_plan(schedule, settings["hours_per_day"])
+
+
+def log_sessions(subjects, settings, state):
+    """Ask whether each of today's tasks was done or missed, and record it."""
+    schedule = build_schedule(subjects, settings)
+    plan = schedule["plan"]
+    if not plan:
+        print("There is nothing planned for today, so there is nothing to log.")
+        return
+
+    today = schedule["now"].date()
+    if state["last_logged"] == today:
+        if not ask_yes_no("You already logged today. Log again? (y/n): "):
+            return
+
+    print("Mark each task: y = done, n = missed.")
+    done_count = 0
+    for entry in plan:
+        done = ask_yes_no(f"{entry['name']} {entry['hours']:g}h - did you finish it? (y/n): ")
+        record_session(entry["subject"], entry["hours"], done)
+        if done:
+            done_count += 1
+
+    state["last_logged"] = today
+    print(f"Logged: {done_count} done, {len(plan) - done_count} missed.")
+    print("Missed hours stay on your list and are spread over the days that remain.")
+    print("Work still left:")
+    for subject in subjects:
+        print(f"  {subject['name'].upper()}: {remaining_hours(subject):.1f}h")
 
 
 # ---------------------------------------------------------------
@@ -209,23 +371,35 @@ def show_plan(subjects, hours_per_day):
 def print_menu():
     print()
     print("===== NOESIS =====")
+    print(f"Now (India): {format_dt(get_now())}")
     print("1. Add a subject")
     print("2. View subjects")
     print("3. Edit a subject")
     print("4. Delete a subject")
     print("5. Show today's plan")
-    print("6. Change daily study hours")
-    print("7. Quit")
+    print("6. Log today's sessions (done or missed)")
+    print("7. Settings")
+    print("8. Quit")
 
 
 def main():
     print("Welcome to Noesis, your exam planner.")
     subjects = []
-    hours_per_day = ask_float("Hours you can study per day (0.5-16): ", 0.5, 16)
+    settings = dict(DEFAULT_SETTINGS)
+    state = {"last_logged": None}
+
+    most = awake_hours_per_day(settings)
+    settings["hours_per_day"] = ask_float(
+        f"Hours you can study per day (0.5-{most:g}): ", 0.5, most
+    )
+    print(
+        f"Assuming {settings['sleep_hours']:g}h sleep, {settings['break_hours']:g}h meals and breaks "
+        f"and a {settings['buffer_hours']:g}h buffer before each exam. Change these in Settings (option 7)."
+    )
 
     while True:
         print_menu()
-        choice = ask_int("Choose an option (1-7): ", 1, 7)
+        choice = ask_int("Choose an option (1-8): ", 1, 8)
 
         if choice == 1:
             subjects.append(ask_for_subject())
@@ -237,10 +411,11 @@ def main():
         elif choice == 4:
             delete_subject(subjects)
         elif choice == 5:
-            show_plan(subjects, hours_per_day)
+            show_plan(subjects, settings)
         elif choice == 6:
-            hours_per_day = ask_float("New hours per day (0.5-16): ", 0.5, 16)
-            print("Study hours updated.")
+            log_sessions(subjects, settings, state)
+        elif choice == 7:
+            change_settings(settings)
         else:
             print("Good luck with your exams!")
             break
