@@ -5,7 +5,7 @@ from planner import IST, days_left, format_countdown, upcoming_subjects
 # ---------------------------------------------------------------
 # Step 19: the tone options
 # The chosen tone is stored in settings["tone"] (see DEFAULT_SETTINGS in planner.py),
-# so it is saved together with the other settings once saving is added.
+# and is saved with the other planner settings.
 # ---------------------------------------------------------------
 
 DEFAULT_TONE = "professional"
@@ -40,7 +40,7 @@ TEMPLATES = {
         "cooked": "The plan does not fit the time available. Before {tight_name}, you need about {need_h} hours of study but have about {avail_h} hours (score {score}). Even after cutting to the essentials ({cuts}), it remains very tight. Prioritise high-yield topics, protect your sleep, and start with {focus_name} today.",
         "triage": "Time is short. Before {tight_name}, you need about {need_h} hours and have about {avail_h} (score {score}). Cover only the essentials ({cuts}). Start with {focus_name} for {focus_hours} hours today. Today's plan: {plan_text}.",
         "exam_today": "{next_name} is today. Limit yourself to quick, high-yield revision and keep yourself rested. Today's plan: {plan_text}.",
-        "tight": "The plan fits, but with little margin (score {score}). Follow it every day. Today: {plan_text}.",
+        "tight": "Available time falls short of the estimated work (score {score}). Today: {plan_text}.",
         "on_track": "You are on track (score {score}). Today's plan: {plan_text}. Keep to it and your estimated work will fit in the time you have.",
         "missed": "You have {missed_text} hours of missed study. They have been added back and are spread across the remaining days.",
         "short_gap": "{gap_a} and {gap_b} have {gap_text} between them, so plan the preparation for both together.",
@@ -52,7 +52,7 @@ TEMPLATES = {
         "cooked": "Okay, real talk: you're cooked, bro. Before {tight_name} you need about {need_h} hours but you've only got about {avail_h} (score {score}). No worries though, we can still save marks by covering only {cuts}. Start with {focus_name} today.",
         "triage": "Heads up, time's tight. Before {tight_name} you need about {need_h} hours and you've got about {avail_h} (score {score}). No stress, just cut it down to the essentials ({cuts}). Today: {plan_text}.",
         "exam_today": "{next_name} is today, you've got this. Just quick, high-yield revision and stay calm. Today: {plan_text}.",
-        "tight": "It fits, but barely (score {score}). Stick to the plan each day and you're fine. Today: {plan_text}.",
+        "tight": "You're a little short on time (score {score}). Start here today: {plan_text}.",
         "on_track": "You're on track (score {score}), nice! Today: {plan_text}. Just keep it steady.",
         "missed": "You missed {missed_text} hours so far. No drama, I've spread them across the days you have left.",
         "short_gap": "Heads up: {gap_a} and {gap_b} have {gap_text} between them. Plan for both together.",
@@ -64,7 +64,7 @@ TEMPLATES = {
         "cooked": "This is serious. Before {tight_name} you need about {need_h} hours and you have about {avail_h} (score {score}). No excuses now: cover only {cuts}, protect your sleep, and start {focus_name} today.",
         "triage": "Time is short. Before {tight_name} you need about {need_h} hours and you have about {avail_h} (score {score}). Cut to the essentials ({cuts}) and execute: {plan_text}.",
         "exam_today": "{next_name} is today. Quick, high-yield revision only. Stay calm and finish strong. Plan: {plan_text}.",
-        "tight": "It fits, but there is no slack (score {score}). Miss a session and you fall behind. Do this today: {plan_text}.",
+        "tight": "The work needs more time than you have (score {score}). Do this today: {plan_text}.",
         "on_track": "You are on track (score {score}). Do not relax. Execute today's plan: {plan_text}.",
         "missed": "You missed {missed_text} hours. That time does not vanish; it has been added back across your remaining days. Do not miss again.",
         "short_gap": "{gap_a} and {gap_b} have {gap_text} between them. Prepare for both together and use every hour.",
@@ -76,7 +76,7 @@ TEMPLATES = {
         "cooked": "Okay, this is the hard one: before {tight_name} you need about {need_h} hours and you have about {avail_h} (score {score}). But we fight smart! Cover only {cuts}, start with {focus_name}, and squeeze every mark you can!",
         "triage": "Time is short, but you can still win this! Before {tight_name} you need about {need_h} hours and you have about {avail_h} (score {score}). Focus on the essentials ({cuts}) and crush {plan_text}!",
         "exam_today": "{next_name} is TODAY! Quick, high-yield revision, deep breath, you are ready. Today: {plan_text}!",
-        "tight": "It all fits, with a little room (score {score})! Every session counts, so show up today: {plan_text}!",
+        "tight": "Time is short (score {score})! Make today's session count: {plan_text}!",
         "on_track": "You are ON TRACK (score {score})! Today's mission: {plan_text}. Keep the streak going!",
         "missed": "You missed {missed_text} hours, but that's not the end! I've spread them over your remaining days. Let's catch up!",
         "short_gap": "{gap_a} and {gap_b} with {gap_text} between them! Tight, but doable. Prepare for both together!",
@@ -88,7 +88,7 @@ TEMPLATES = {
         "cooked": "You are so cooked. Before {tight_name} you need about {need_h} hours and have about {avail_h} (score {score}). Future you is not thrilled with past you. Still, cover only {cuts}, start with {focus_name}, and save what marks you can.",
         "triage": "Time is running out. Before {tight_name} you need about {need_h} hours and you have about {avail_h} (score {score}). Cut to the essentials ({cuts}) and put the phone down. Today: {plan_text}.",
         "exam_today": "{next_name} is today. Whatever you didn't learn yesterday isn't happening now. Quick high-yield revision only. Today: {plan_text}.",
-        "tight": "It fits (score {score}), barely. Not much room for your usual 'five more minutes'. Today: {plan_text}.",
+        "tight": "You're short on study time (score {score}). Those 'five more minutes' add up. Today: {plan_text}.",
         "on_track": "You're on track (score {score}). Don't let it go to your head. Today: {plan_text}.",
         "missed": "You skipped {missed_text} hours. Bold move. I've added them back across your remaining days, so they're still yours to do.",
         "short_gap": "{gap_a} and {gap_b} with {gap_text} between them. Whoever made that timetable was not thinking of you. Prepare for both together.",
@@ -209,6 +209,12 @@ def template_message(facts, tone):
     """Build the message for the given tone from templates (no AI involved)."""
     if tone not in TEMPLATES:
         tone = DEFAULT_TONE
+    if facts["status"] == "triage" and not facts["plan_text"]:
+        if facts["fits_after_triage"]:
+            return f"Reduced coverage: {facts['cuts']}. No study block is scheduled today."
+        return (f"Before {facts['tight_name']}, about {facts['need_h']} hours are needed "
+                f"and {facts['avail_h']} are available (score {facts['score']}). "
+                "No study block fits before the deadline.")
     lines = [TEMPLATES[tone][situation].format(**facts) for situation in pick_situations(facts)]
     return " ".join(lines)
 
@@ -232,6 +238,10 @@ def keeps_facts(original, rewritten, names):
     rewritten_lower = rewritten.lower()
     for name in names:
         if name.lower() in original.lower() and name.lower() not in rewritten_lower:
+            return False
+        # Preserve explicit task assignments like "Signals 2h" in AI output.
+        task = re.compile(re.escape(name) + r"\s+(\d+(?:\.\d+)?)\s*h(?:ours?)?\b", re.I)
+        if sorted(map(float, task.findall(original))) != sorted(map(float, task.findall(rewritten))):
             return False
     return True
 

@@ -227,6 +227,23 @@ def test_keeps_facts_rejects_a_changed_number():
     assert not keeps_facts(original, "Signals needs about 12.0 hours (score 0.64).", ["Signals"])
 
 
+def test_swapping_task_hours_falls_back_to_local_template():
+    subjects = [subject("Signals", 2, 5, exam(20)), subject("VLSI", 2, 10, exam(20))]
+    facts = facts_for(subjects)
+    assert facts["plan_text"] == "VLSI 4h, Signals 2h"
+    result = get_message(facts, "coach", use_ai=True, rewriter=lambda text, *_:
+                         text.replace("VLSI 4h, Signals 2h", "VLSI 2h, Signals 4h"))
+    assert result["source"] == "template"
+    assert facts["plan_text"] in result["text"]
+
+
+def test_tight_messages_acknowledge_the_shortfall():
+    facts = facts_for(tight())
+    for tone in TONES:
+        text = template_message(facts, tone)
+        assert facts["score"] in text and "fits" not in text.lower()
+
+
 def test_keeps_facts_rejects_an_invented_number():
     original = "Signals needs about 22.0 hours."
     assert not keeps_facts(original, "Signals needs about 22.0 hours, so do 3 sessions.", ["Signals"])

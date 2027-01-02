@@ -1,5 +1,5 @@
 from datetime import datetime
-from math import ceil
+from math import ceil, floor
 from zoneinfo import ZoneInfo
 
 # Always use India time, never the computer's own clock setting.
@@ -220,8 +220,8 @@ def priority_score(item, now):
     return item["need"] / study_days(item["exam_datetime"], now)
 
 
-def daily_plan(items, hours_per_day, now=None):
-    """Split today's study hours across subjects in proportion to priority."""
+def daily_plan(items, hours_per_day, now=None, *, settings=None):
+    """Share tenths of an hour by priority, respecting every cumulative deadline."""
     if now is None:
         now = get_now()
 
@@ -229,17 +229,43 @@ def daily_plan(items, hours_per_day, now=None):
         item for item in items
         if item["need"] > 0 and hours_left(item["exam_datetime"], now) > 0
     ]
-    scores = [priority_score(item, now) for item in active]
-    total = sum(scores)
+    if settings is None:
+        settings = {**DEFAULT_SETTINGS, "hours_per_day": hours_per_day}
+
+    # Round caps down; allow for binary noise such as 1.5 - 1.4.
+    def tenths(hours):
+        return floor(hours * 10 + 1e-9)
+
+    capacity = {
+        deadline: tenths(available_hours(deadline, settings, now))
+        for deadline in {item["exam_datetime"] for item in active}
+    }
+    weights = [priority_score(item, now) for item in active]
+    limits = [tenths(item["need"]) for item in active]
+    assigned = [0] * len(active)
+    for _ in range(tenths(hours_per_day)):
+        # A task uses one slot at its own deadline and at every later deadline.
+        blocked_until = max((d for d, slots in capacity.items() if slots == 0), default=None)
+        eligible = [i for i, item in enumerate(active) if assigned[i] < limits[i]
+                    and (blocked_until is None or item["exam_datetime"] > blocked_until)]
+        if not eligible:
+            break
+        # The next slot goes to the most under-represented subject by priority.
+        chosen = max(eligible, key=lambda i: weights[i] / (assigned[i] + 0.5))
+        assigned[chosen] += 1
+        for deadline in capacity:
+            if active[chosen]["exam_datetime"] <= deadline:
+                capacity[deadline] -= 1
 
     plan = []
-    for item, score in zip(active, scores):
-        share = hours_per_day * score / total
+    for item, slots in zip(active, assigned):
+        if slots == 0:
+            continue
         plan.append({
             "subject": item.get("subject"),
             "name": item["name"],
             "days_left": days_left(item["exam_datetime"], now),
-            "hours": round(min(share, item["need"]), 1),
+            "hours": slots / 10,
         })
     plan.sort(key=lambda entry: entry["hours"], reverse=True)
     return plan
@@ -370,5 +396,5 @@ def build_schedule(subjects, settings, now=None):
         "score": score,
         "status": status,
         "triage": triage_result,
-        "plan": daily_plan(plan_items, settings["hours_per_day"], now),
+        "plan": daily_plan(plan_items, settings["hours_per_day"], now, settings=settings),
     }

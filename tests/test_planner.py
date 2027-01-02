@@ -330,6 +330,28 @@ def test_schedule_switches_to_triage_when_time_is_too_short():
     assert len(schedule["plan"]) == 1
 
 
+def test_no_task_inside_exam_buffer():
+    schedule = build_schedule([subject("Soon", 1, 1, NOW + timedelta(hours=1))], SETTINGS, NOW)
+    assert schedule["rows"][0]["available"] == 0
+    assert schedule["plan"] == []
+
+
+def test_shared_deadline_caps_total_and_leaves_time_for_later_exam():
+    soon = NOW + timedelta(hours=4)
+    subjects = [subject("Early A", 2, 6, soon), subject("Early B", 2, 6, soon),
+                subject("Later", 3, 5, exam(15))]
+    plan = build_schedule(subjects, SETTINGS, NOW)["plan"]
+    early_hours = sum(row["hours"] for row in plan if row["name"].startswith("Early"))
+    assert 0 < early_hours <= available_hours(soon, SETTINGS, NOW)
+    assert sum(row["hours"] for row in plan) == pytest.approx(SETTINGS["hours_per_day"])
+    assert all(row["hours"] > 0 for row in plan)
+
+
+def test_independent_rounding_cannot_exceed_daily_budget():
+    items = [item(str(n), 10, exam(15)) for n in range(6)]
+    assert sum(p["hours"] for p in daily_plan(items, 1, NOW)) == pytest.approx(1)
+
+
 def test_schedule_with_no_subjects():
     schedule = build_schedule([], SETTINGS, NOW)
     assert schedule["status"] == "nothing_to_do"

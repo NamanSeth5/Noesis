@@ -1,6 +1,7 @@
 import textwrap
 from datetime import datetime
 
+from storage import DATABASE, Store, StorageError
 from ai import ai_available, test_connection
 from messages import TONES, gather_facts, get_message, preview_message
 from planner import (
@@ -21,7 +22,7 @@ from planner import (
 
 STATUS_MESSAGES = {
     "on_track": "On track: the estimated work fits in the time you have.",
-    "tight": "Tight: it fits only if you follow the plan every single day.",
+    "tight": "Tight: the available hours fall short of the estimated work.",
     "triage": "Not enough time for everything: triage mode is on.",
     "nothing_to_do": "Nothing left to study. Revise lightly and rest.",
 }
@@ -175,7 +176,7 @@ def choose_subject(subjects, action):
 # Edit and delete
 # ---------------------------------------------------------------
 
-def edit_subject(subjects):
+def edit_subject(subjects, store):
     """Let the user change one field of one subject."""
     index = choose_subject(subjects, "edit")
     if index is None:
@@ -201,10 +202,11 @@ def edit_subject(subjects):
     else:
         print("Nothing changed.")
         return
+    store.update_subject(subject)
     print("Subject updated.")
 
 
-def delete_subject(subjects):
+def delete_subject(subjects, store):
     """Delete one subject after asking for confirmation."""
     index = choose_subject(subjects, "delete")
     if index is None:
@@ -212,7 +214,7 @@ def delete_subject(subjects):
 
     name = subjects[index]["name"]
     if ask_yes_no(f"Delete {name}? (y/n): "):
-        subjects.pop(index)
+        store.delete_subject(subjects[index]["id"])
         print(f"Deleted {name}.")
     else:
         print("Nothing deleted.")
@@ -266,7 +268,7 @@ def run_ai_test():
     print(("OK: " if worked else "Problem: ") + message)
 
 
-def change_settings(settings):
+def change_settings(settings, store):
     """Let the user change study hours, sleep, breaks, buffer, tone and AI rewriting."""
     while True:
         if settings["use_ai"]:
@@ -309,6 +311,8 @@ def change_settings(settings):
             run_ai_test()
         else:
             return
+        if choice <= 6:
+            store.save_settings(settings)
         if choice in (1, 2, 3, 4):
             print("Settings updated.")
 
@@ -341,7 +345,9 @@ def print_triage(result):
             f"  {item['name'].upper()}: cover {item['kept_units']} of {item['units']} units "
             f"(about {item['need']:.1f}h of work)"
         )
-    if result["fits"]:
+    if result["score"] is None:
+        print("Your completed hours already cover all retained units.")
+    elif result["fits"]:
         print(f"With these cuts the plan fits (score {result['score']:.2f}).")
     else:
         print("Even this minimum is very tight. Protect your sleep and go for the highest-yield topics.")
@@ -403,7 +409,7 @@ def show_plan(subjects, settings):
     print_plan(schedule, settings["hours_per_day"])
 
 
-def log_sessions(subjects, settings, state):
+def log_sessions(subjects, settings, last_logged, store):
     """Ask whether each of today's tasks was done or missed, and record it."""
     schedule = build_schedule(subjects, settings)
     plan = schedule["plan"]
@@ -412,7 +418,7 @@ def log_sessions(subjects, settings, state):
         return
 
     today = schedule["now"].date()
-    if state["last_logged"] == today:
+    if last_logged == today:
         if not ask_yes_no("You already logged today. Log again? (y/n): "):
             return
 
@@ -424,7 +430,7 @@ def log_sessions(subjects, settings, state):
         if done:
             done_count += 1
 
-    state["last_logged"] = today
+    store.save_progress([entry["subject"] for entry in plan], today)
     print(f"Logged: {done_count} done, {len(plan) - done_count} missed.")
     print("Missed hours stay on your list and are spread over the days that remain.")
     print("Work still left:")
@@ -450,43 +456,49 @@ def print_menu():
     print("8. Quit")
 
 
-def main():
+def run_planner(store):
     print("Welcome to Noesis, your exam planner.")
-    subjects = []
-    settings = dict(DEFAULT_SETTINGS)
-    state = {"last_logged": None}
-
-    most = awake_hours_per_day(settings)
-    settings["hours_per_day"] = ask_float(
-        f"Hours you can study per day (0.5-{most:g}): ", 0.5, most
-    )
-    print(
-        f"Assuming {settings['sleep_hours']:g}h sleep, {settings['break_hours']:g}h meals and breaks "
-        f"and a {settings['buffer_hours']:g}h buffer before each exam. Change these in Settings (option 7)."
-    )
-
     while True:
+        subjects, settings, last_logged = store.load()
+        if settings is None:
+            settings = dict(DEFAULT_SETTINGS)
+            most = awake_hours_per_day(settings)
+            settings["hours_per_day"] = ask_float(
+                f"Hours you can study per day (0.5-{most:g}): ", 0.5, most
+            )
+            store.save_settings(settings)
+            print("Study hours saved. Adjust sleep, meals, breaks and the exam buffer in Settings.")
         print_menu()
         choice = ask_int("Choose an option (1-8): ", 1, 8)
 
-        if choice == 1:
-            subjects.append(ask_for_subject())
-            print("Subject added.")
-        elif choice == 2:
-            view_subjects(subjects)
-        elif choice == 3:
-            edit_subject(subjects)
-        elif choice == 4:
-            delete_subject(subjects)
-        elif choice == 5:
-            show_plan(subjects, settings)
-        elif choice == 6:
-            log_sessions(subjects, settings, state)
-        elif choice == 7:
-            change_settings(settings)
-        else:
-            print("Good luck with your exams!")
-            break
+        try:
+            if choice == 1:
+                store.add_subject(ask_for_subject())
+                print("Subject added.")
+            elif choice == 2:
+                view_subjects(subjects)
+            elif choice == 3:
+                edit_subject(subjects, store)
+            elif choice == 4:
+                delete_subject(subjects, store)
+            elif choice == 5:
+                show_plan(subjects, settings)
+            elif choice == 6:
+                log_sessions(subjects, settings, last_logged, store)
+            elif choice == 7:
+                change_settings(settings, store)
+            else:
+                print("Good luck with your exams!")
+                break
+        except StorageError as error:
+            print(f"Change could not be saved. {error}")
+
+
+def main(database_path=DATABASE):
+    try:
+        run_planner(Store(database_path))
+    except StorageError as error:
+        print(f"Cannot open the planner. {error}")
 
 
 if __name__ == "__main__":
